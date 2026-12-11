@@ -190,9 +190,9 @@ void RadioUi::OnTimer(lv_timer_t* timer) {
     MiniRadio& radio = GetRadio();
     const char* text = "未播放";
     switch (radio.state()) {
-        case MiniRadio::State::Connecting: text = "连接中..."; break;
-        case MiniRadio::State::Playing: text = "正在播放"; break;
-        case MiniRadio::State::Error: text = "连接失败，重试中"; break;
+        case State::Connecting: text = "连接中..."; break;
+        case State::Playing: text = "正在播放"; break;
+        case State::Error: text = "连接失败，重试中"; break;
         default: break;
     }
     SetStatusText(text);

@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <vector>
+#include "psram_unique_ptr.hpp"
 
 // Dummy Audio stand-in: decoders hold an Audio& reference (bound in their
 // constructors) but never call it. Defined here so every translation unit

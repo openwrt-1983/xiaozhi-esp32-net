@@ -3,6 +3,7 @@
 #include "display/oled_display.h"
 #include "system_reset.h"
 #include "application.h"
+#include "mini_radio/radio_ui.h"
 #include "button.h"
 #include "config.h"
 #include "mcp_server.h"
@@ -101,6 +102,15 @@ private:
     }
 
     void InitializeButtons() {
+        // mini-radio: boot button double click toggles radio page
+        boot_button_.OnDoubleClick([this]() {
+            if (mini_radio::g_radio_ui) {
+                static bool shown = false;
+                shown = !shown;
+                if (shown) mini_radio::g_radio_ui->Show();
+                else mini_radio::g_radio_ui->Hide();
+            }
+        });
         boot_button_.OnClick([this]() {
             auto& app = Application::GetInstance();
             if (app.GetDeviceState() == kDeviceStateStarting) {

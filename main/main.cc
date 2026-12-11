@@ -10,6 +10,9 @@
 #include "application.h"
 #include "board.h"
 #include "mini_radio/radio_player.h"
+#include "mini_radio/station_store.h"
+#include "mini_radio/radio_ui.h"
+#include "mini_radio/web_portal.h"
 
 #define TAG "main"
 
@@ -48,6 +51,19 @@ extern "C" void app_main(void)
         } else {
             ESP_LOGW(TAG, "mini-radio: board does not expose speaker I2S pins");
         }
+    }
+
+    // mini-radio: load station store, init radio UI, start web portal
+    {
+        auto& store = mini_radio::GetStationStore();
+        store.Load();
+        static mini_radio::RadioUi ui;
+        mini_radio::g_radio_ui = &ui;
+        if (ui.Init()) {
+            ESP_LOGI(TAG, "radio UI ready");
+        }
+        mini_radio::StartWebPortal();
+        ESP_LOGI(TAG, "mini-radio ready (stations=%u)", (unsigned)store.stations().size());
     }
 
     app.Run();  // This function runs the main event loop and never returns

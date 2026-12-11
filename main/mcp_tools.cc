@@ -11,6 +11,7 @@
 #include "application.h"
 #include "board.h"
 #include "mini_radio/radio_player.h"
+#include "mini_radio/radio_ui.h"
 #include "display.h"
 #include "lvgl_image.h"
 #include "lvgl_theme.h"
@@ -288,6 +289,20 @@ void McpServer::AddCommonTools() {
             [](const PropertyList& properties) -> ReturnValue {
                 mini_radio::GetRadio().setVolume(properties["volume"].value<int>());
                 return true;
+            });
+    // mini-radio: toggle the radio UI page
+    AddTool("self.radio.toggle_ui",
+            "Show or hide the network radio station list page on the screen.",
+            PropertyList(),
+            [](const PropertyList& properties) -> ReturnValue {
+                static bool shown = false;
+                shown = !shown;
+                if (shown) {
+                    if (mini_radio::g_radio_ui) mini_radio::g_radio_ui->Show();
+                } else {
+                    if (mini_radio::g_radio_ui) mini_radio::g_radio_ui->Hide();
+                }
+                return shown ? "radio page shown" : "radio page hidden";
             });
     auto backlight = board.GetBacklight();
     if (backlight) {

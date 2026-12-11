@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <driver/gpio.h>
 #include <driver/i2s_types.h>
+#include "mini_radio_impl.h"
 
 namespace mini_radio {
 
@@ -14,8 +15,6 @@ namespace mini_radio {
 
 class MiniRadio {
   public:
-    enum class State { Idle, Connecting, Playing, Error };
-
     struct Config {
         gpio_num_t bclk = GPIO_NUM_14;
         gpio_num_t ws   = GPIO_NUM_27;
@@ -37,9 +36,11 @@ class MiniRadio {
     State state() const;
     bool  isPlaying() const;
 
+  public:
+    MiniRadioImpl* impl() { return impl_; }
+
   private:
-    struct Impl;
-    Impl* impl_ = nullptr;  // pimpl: keeps ESP-IDF types out of the header
+    MiniRadioImpl* impl_ = nullptr;  // pimpl: keeps ESP-IDF types out of the header
 };
 
 // Process-wide instance + helpers used by the MCP tools / audio arbitration.

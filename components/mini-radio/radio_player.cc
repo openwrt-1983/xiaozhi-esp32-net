@@ -10,7 +10,8 @@
 #include <cstring>
 
 #include "mp3/mp3_decoder.h"
-
+#include "aac_decoder/aac_decoder.h"
+#include "hls.h"
 
 namespace mini_radio {
 
@@ -27,51 +28,12 @@ static void init_slot_cfgs() {
     s_slot_cfg.bit_shift = true;
 }
 
-struct MiniRadio::Impl {
-    // I2S
-    i2s_chan_handle_t tx = nullptr;
-    gpio_num_t bclk = GPIO_NUM_14, ws = GPIO_NUM_27, dout = GPIO_NUM_33;
-    int port = 1;  // xiaozhi codec owns port 0
-    uint32_t current_rate = 44100;
-
-    // HTTP stream
-    esp_http_client_handle_t client = nullptr;
-    char url[256] = {0};
-
-    // MP3 decoder
-    MP3Decoder* decoder = nullptr;
-    static constexpr size_t kInBufSize = 16 * 1024;
-    static constexpr size_t kOutBufSamples = 4608 * 2;  // same as ESP32AudioI2S
-    uint8_t* inBuf = nullptr;
-    int16_t* outBuf = nullptr;
-
-    // runtime
-    bool running = false;
-    bool playing = false;
-    int volume = 70;
-    State state = State::Idle;
-
-    Audio dummyAudio;  // bound reference for MP3Decoder
-
-    ~Impl() {
-        if (decoder) {
-            delete decoder;
-            decoder = nullptr;
-        }
-        if (tx) {
-            i2s_channel_disable(tx);
-        }
-    }
-};
-
-MiniRadio::~MiniRadio() {
-    // task cleanup happens via Impl destructor chain when stopped
-}
+MiniRadio::~MiniRadio() {}
 
 bool MiniRadio::begin(const Config& cfg) {
-    if (impl_) return true;  // already initialized
+    if (impl_) return true;
 
-    impl_ = new Impl();
+    impl_ = new MiniRadioImpl();
     impl_->bclk = cfg.bclk;
     impl_->ws = cfg.ws;
     impl_->dout = cfg.dout;
@@ -79,14 +41,14 @@ bool MiniRadio::begin(const Config& cfg) {
     impl_->volume = cfg.volume;
     init_slot_cfgs();
 
-    impl_->inBuf = (uint8_t*)heap_caps_malloc(Impl::kInBufSize, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    impl_->inBuf = (uint8_t*)heap_caps_malloc(MiniRadioImpl::kInBufSize, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!impl_->inBuf) {
-        impl_->inBuf = (uint8_t*)heap_caps_malloc(Impl::kInBufSize, MALLOC_CAP_8BIT);
+        impl_->inBuf = (uint8_t*)heap_caps_malloc(MiniRadioImpl::kInBufSize, MALLOC_CAP_8BIT);
     }
-    impl_->outBuf = (int16_t*)heap_caps_malloc(Impl::kOutBufSamples * sizeof(int16_t),
+    impl_->outBuf = (int16_t*)heap_caps_malloc(MiniRadioImpl::kOutBufSamples * sizeof(int16_t),
                                                MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!impl_->outBuf) {
-        impl_->outBuf = (int16_t*)heap_caps_malloc(Impl::kOutBufSamples * sizeof(int16_t), MALLOC_CAP_8BIT);
+        impl_->outBuf = (int16_t*)heap_caps_malloc(MiniRadioImpl::kOutBufSamples * sizeof(int16_t), MALLOC_CAP_8BIT);
     }
     if (!impl_->inBuf || !impl_->outBuf) {
         ESP_LOGE(TAG, "buffer allocation failed");
@@ -138,6 +100,15 @@ bool MiniRadio::play(const char* url) {
     if (impl_->running) return false;
     if (strlen(url) >= sizeof(impl_->url)) return false;
 
+    // HLS (m3u8) streams: handled by the dedicated HLS task
+    if (strstr(url, ".m3u8") != nullptr) {
+        impl_->running = true;
+        impl_->state = State::Connecting;
+        strncpy(impl_->url, url, sizeof(impl_->url) - 1);
+        StartHls(this, url);
+        return true;
+    }
+
     impl_->running = true;
     impl_->playing = false;
     impl_->state = State::Connecting;
@@ -145,7 +116,7 @@ bool MiniRadio::play(const char* url) {
 
     xTaskCreate([](void* arg) {
         MiniRadio* self = static_cast<MiniRadio*>(arg);
-        Impl* m = self->impl_;
+        MiniRadioImpl* m = self->impl_;
         int retries = 0;
 
         while (m->running) {
@@ -171,8 +142,19 @@ bool MiniRadio::play(const char* url) {
             retries = 0;
 
             if (!m->decoder) {
-                m->decoder = new MP3Decoder(m->dummyAudio);
-                if (!m->decoder->init(Impl::kOutBufSamples)) {
+                // detect stream type: ADTS sync (AAC) vs MP3 sync
+                uint8_t probe[4] = {0};
+                ssize_t pr = esp_http_client_read(m->client, (char*)probe, 4);
+                bool is_aac = (pr >= 2 && probe[0] == 0xFF && (probe[1] & 0xF0) == 0xF0);
+                if (pr > 0) {
+                    memcpy(m->inBuf, probe, pr);
+                }
+                if (is_aac) {
+                    m->decoder = new AACDecoder(m->dummyAudio);
+                } else {
+                    m->decoder = new MP3Decoder(m->dummyAudio);
+                }
+                if (!m->decoder->init(MiniRadioImpl::kOutBufSamples)) {
                     ESP_LOGE(TAG, "decoder init failed");
                     m->state = State::Error;
                     break;
@@ -186,7 +168,7 @@ bool MiniRadio::play(const char* url) {
             size_t inLen = 0;
             while (m->running) {
                 ssize_t r = esp_http_client_read(m->client, (char*)(m->inBuf + inLen),
-                                                Impl::kInBufSize - inLen);
+                                                MiniRadioImpl::kInBufSize - inLen);
                 if (r <= 0) {
                     ESP_LOGW(TAG, "stream ended (%zd), reconnecting", r);
                     break;
@@ -210,12 +192,7 @@ bool MiniRadio::play(const char* url) {
                     int32_t bytesLeft = left;
                     int32_t res = m->decoder->decode(ptr, &bytesLeft, (int32_t*)m->outBuf);
                     int32_t consumed = left - bytesLeft;
-                    if (res == MP3Decoder::MP3_STOP) {
-                        ESP_LOGE(TAG, "decoder fatal error");
-                        m->running = false;
-                        break;
-                    }
-                    if (res < 0 && res != MP3Decoder::MP3_MAIN_DATA_UNDERFLOW) {
+                    if (res == MP3Decoder::MP3_STOP || res < 0) {
                         ESP_LOGW(TAG, "decode error %d, skip frame", res);
                     }
 
@@ -263,9 +240,8 @@ bool MiniRadio::play(const char* url) {
                                     m->outBuf[i] = (int16_t)cv;
                                 }
                             }
-                            size_t bytes = samples * sizeof(int16_t);
                             size_t written = 0;
-                            i2s_channel_write(m->tx, m->outBuf, bytes, &written, portMAX_DELAY);
+                            i2s_channel_write(m->tx, m->outBuf, samples * sizeof(int16_t), &written, portMAX_DELAY);
                         }
                     }
 
@@ -313,7 +289,7 @@ void MiniRadio::setVolume(int v) {
     impl_->volume = v < 0 ? 0 : (v > 100 ? 100 : v);
 }
 
-MiniRadio::State MiniRadio::state() const {
+State MiniRadio::state() const {
     return impl_ ? impl_->state : State::Idle;
 }
 
